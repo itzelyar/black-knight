@@ -13,9 +13,11 @@ import net.minecraft.client.model.geom.builders.PartDefinition;
 import net.minecraft.util.Mth;
 
 /**
- * The Black Knight's own model: a bulky armored knight with huge pauldrons, a horned great-helm
- * and a giant axe that is part of the model (so it can be raised and get stuck in the ground).
- * Generated together with its texture (textures/entity/black_knight.png, 128x128).
+ * The Black Knight's own model: a big armored knight with a plumed great-helm, layered pauldrons,
+ * a purple tabard with a silver cross, a cape, chainmail, and a giant axe that is part of the model
+ * (so it can be raised and get stuck in the ground).
+ * Generated together with its texture: textures/entity/black_knight.png is painted at 2x detail
+ * (256x256 image on a 128x128 UV layout).
  */
 public class BlackKnightModel extends EntityModel<BlackKnightRenderState> {
     public static final ModelLayerLocation LAYER = new ModelLayerLocation(BlackKnightMod.id("black_knight"), "main");
@@ -43,46 +45,47 @@ public class BlackKnightModel extends EntityModel<BlackKnightRenderState> {
         MeshDefinition mesh = new MeshDefinition();
         PartDefinition root = mesh.getRoot();
         PartDefinition body = root.addOrReplaceChild("body", CubeListBuilder.create()
-                .texOffs(8, 0).addBox(-7.0F, -12.0F, -4.5F, 14.0F, 12.0F, 9.0F)
-                .texOffs(0, 54).addBox(-5.5F, 0.0F, -3.5F, 11.0F, 3.0F, 7.0F)
-                .texOffs(68, 28).addBox(-6.0F, 2.0F, -4.0F, 12.0F, 4.0F, 8.0F)
-                .texOffs(26, 64).addBox(-2.5F, -10.0F, -5.5F, 5.0F, 6.0F, 1.0F),
+                .texOffs(36, 0).addBox(-7.0F, -12.0F, -4.5F, 14.0F, 12.0F, 9.0F)
+                .texOffs(0, 58).addBox(-5.5F, 0.0F, -3.5F, 11.0F, 3.0F, 7.0F)
+                .texOffs(0, 45).addBox(-6.0F, 2.0F, -4.0F, 12.0F, 5.0F, 8.0F)
+                .texOffs(104, 0).addBox(-4.0F, -9.0F, -5.5F, 8.0F, 16.0F, 1.0F)
+                .texOffs(8, 0).addBox(-6.5F, -11.5F, 4.5F, 13.0F, 22.0F, 1.0F),
                 PartPose.offset(0.0F, 12.0F, 0.0F));
         PartDefinition head = body.addOrReplaceChild("head", CubeListBuilder.create()
-                .texOffs(82, 0).addBox(-3.5F, -8.0F, -3.5F, 7.0F, 8.0F, 7.0F)
-                .texOffs(88, 54).addBox(-0.5F, -10.0F, -3.0F, 1.0F, 2.0F, 6.0F)
-                .texOffs(90, 64).addBox(3.5F, -6.0F, -1.0F, 3.0F, 2.0F, 2.0F)
-                .texOffs(38, 64).addBox(5.5F, -10.0F, -1.0F, 2.0F, 4.0F, 2.0F)
-                .texOffs(100, 64).addBox(-6.5F, -6.0F, -1.0F, 3.0F, 2.0F, 2.0F)
-                .texOffs(46, 64).addBox(-7.5F, -10.0F, -1.0F, 2.0F, 4.0F, 2.0F),
+                .texOffs(0, 28).addBox(-4.0F, -9.0F, -4.0F, 8.0F, 9.0F, 8.0F)
+                .texOffs(102, 68).addBox(-3.0F, -10.0F, -3.0F, 6.0F, 1.0F, 6.0F)
+                .texOffs(36, 58).addBox(-1.0F, -13.0F, -3.0F, 2.0F, 3.0F, 7.0F)
+                .texOffs(0, 78).addBox(-1.0F, -15.0F, 0.0F, 2.0F, 2.0F, 5.0F),
                 PartPose.offset(0.0F, -12.0F, -0.5F));
         PartDefinition right_arm = body.addOrReplaceChild("right_arm", CubeListBuilder.create()
-                .texOffs(0, 28).addBox(-5.0F, -3.5F, -4.5F, 8.0F, 5.0F, 9.0F)
-                .texOffs(102, 54).addBox(-4.0F, -4.5F, -3.5F, 6.0F, 1.0F, 7.0F)
-                .texOffs(108, 28).addBox(-3.5F, 1.5F, -2.5F, 5.0F, 7.0F, 5.0F)
-                .texOffs(60, 42).addBox(-4.0F, 8.5F, -3.0F, 6.0F, 5.0F, 6.0F),
+                .texOffs(38, 28).addBox(-5.0F, -3.5F, -4.5F, 8.0F, 5.0F, 9.0F)
+                .texOffs(54, 58).addBox(-4.5F, 1.5F, -4.0F, 7.0F, 2.0F, 8.0F)
+                .texOffs(84, 58).addBox(-3.5F, 3.5F, -2.5F, 5.0F, 5.0F, 5.0F)
+                .texOffs(80, 45).addBox(-4.0F, 8.5F, -3.0F, 6.0F, 5.0F, 6.0F),
                 PartPose.offset(-8.0F, -9.0F, 0.0F));
         PartDefinition left_arm = body.addOrReplaceChild("left_arm", CubeListBuilder.create()
-                .texOffs(34, 28).addBox(-3.0F, -3.5F, -4.5F, 8.0F, 5.0F, 9.0F)
-                .texOffs(0, 64).addBox(-2.0F, -4.5F, -3.5F, 6.0F, 1.0F, 7.0F)
-                .texOffs(0, 42).addBox(-1.5F, 1.5F, -2.5F, 5.0F, 7.0F, 5.0F)
-                .texOffs(84, 42).addBox(-2.0F, 8.5F, -3.0F, 6.0F, 5.0F, 6.0F),
+                .texOffs(72, 28).addBox(-3.0F, -3.5F, -4.5F, 8.0F, 5.0F, 9.0F)
+                .texOffs(0, 68).addBox(-2.5F, 1.5F, -4.0F, 7.0F, 2.0F, 8.0F)
+                .texOffs(30, 68).addBox(-1.5F, 3.5F, -2.5F, 5.0F, 5.0F, 5.0F)
+                .texOffs(104, 45).addBox(-2.0F, 8.5F, -3.0F, 6.0F, 5.0F, 6.0F),
                 PartPose.offset(8.0F, -9.0F, 0.0F));
         PartDefinition axe = right_arm.addOrReplaceChild("axe", CubeListBuilder.create()
                 .texOffs(0, 0).addBox(-1.0F, -18.0F, -1.0F, 2.0F, 26.0F, 2.0F)
-                .texOffs(78, 64).addBox(-1.5F, 8.0F, -1.5F, 3.0F, 2.0F, 3.0F)
-                .texOffs(54, 64).addBox(-1.5F, -20.0F, -1.5F, 3.0F, 3.0F, 3.0F)
-                .texOffs(54, 0).addBox(-1.0F, -24.0F, -11.0F, 2.0F, 11.0F, 9.0F)
-                .texOffs(76, 0).addBox(-0.5F, -26.0F, -12.5F, 1.0F, 15.0F, 2.0F)
-                .texOffs(66, 64).addBox(-1.0F, -21.0F, 1.5F, 2.0F, 2.0F, 4.0F),
+                .texOffs(38, 78).addBox(-1.5F, 8.0F, -1.5F, 3.0F, 2.0F, 3.0F)
+                .texOffs(14, 78).addBox(-1.5F, -20.0F, -1.5F, 3.0F, 3.0F, 3.0F)
+                .texOffs(82, 0).addBox(-1.0F, -24.0F, -11.0F, 2.0F, 11.0F, 9.0F)
+                .texOffs(32, 28).addBox(-0.5F, -26.0F, -12.5F, 1.0F, 15.0F, 2.0F)
+                .texOffs(26, 78).addBox(-1.0F, -21.0F, 1.5F, 2.0F, 2.0F, 4.0F),
                 PartPose.offset(-1.0F, 11.0F, -0.5F));
         PartDefinition right_leg = root.addOrReplaceChild("right_leg", CubeListBuilder.create()
-                .texOffs(20, 42).addBox(-2.5F, 0.0F, -2.5F, 5.0F, 7.0F, 5.0F)
-                .texOffs(36, 54).addBox(-3.0F, 6.0F, -3.5F, 6.0F, 3.0F, 7.0F),
+                .texOffs(40, 45).addBox(-2.5F, 0.0F, -2.5F, 5.0F, 7.0F, 5.0F)
+                .texOffs(50, 78).addBox(-2.5F, 2.0F, -3.5F, 5.0F, 2.0F, 1.0F)
+                .texOffs(50, 68).addBox(-3.0F, 6.0F, -3.5F, 6.0F, 3.0F, 7.0F),
                 PartPose.offset(-3.0F, 15.0F, 0.0F));
         PartDefinition left_leg = root.addOrReplaceChild("left_leg", CubeListBuilder.create()
-                .texOffs(40, 42).addBox(-2.5F, 0.0F, -2.5F, 5.0F, 7.0F, 5.0F)
-                .texOffs(62, 54).addBox(-3.0F, 6.0F, -3.5F, 6.0F, 3.0F, 7.0F),
+                .texOffs(60, 45).addBox(-2.5F, 0.0F, -2.5F, 5.0F, 7.0F, 5.0F)
+                .texOffs(62, 78).addBox(-2.5F, 2.0F, -3.5F, 5.0F, 2.0F, 1.0F)
+                .texOffs(76, 68).addBox(-3.0F, 6.0F, -3.5F, 6.0F, 3.0F, 7.0F),
                 PartPose.offset(3.0F, 15.0F, 0.0F));
         return LayerDefinition.create(mesh, 128, 128);
     }
@@ -123,6 +126,14 @@ public class BlackKnightModel extends EntityModel<BlackKnightRenderState> {
             return;
         }
 
+        if (state.knightPose == BlackKnight.POSE_GRAB) {
+            // free hand reaching forward and up, holding you in the air
+            this.left_arm.xRot = -2.1F; this.left_arm.yRot = 0.1F; this.left_arm.zRot = -0.15F;
+            this.right_arm.xRot = -0.3F; this.right_arm.zRot = 0.1F;
+            this.axe.xRot = 0.45F;
+            this.body.xRot = -0.08F;
+            return;
+        }
         if (state.knightPose == BlackKnight.POSE_CHARGE) {
             // leaning forward, axe lowered like a battering ram, legs running
             this.body.xRot = 0.55F; this.body.yRot = 0F; this.body.zRot = 0F;

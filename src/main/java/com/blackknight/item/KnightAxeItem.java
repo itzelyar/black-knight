@@ -1,16 +1,10 @@
 package com.blackknight.item;
 
-import net.minecraft.network.chat.Component;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.item.AxeItem;
 import net.minecraft.world.item.Item;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.ToolMaterial;
-import net.minecraft.world.item.TooltipFlag;
-import net.minecraft.world.item.component.TooltipDisplay;
-
-import java.util.function.Consumer;
 
 /**
  * The Black Knight's Axe. Only dropped by the Black Knight.
@@ -30,11 +24,5 @@ public class KnightAxeItem extends AxeItem {
     public KnightAxeItem(Item.Properties properties) {
         // netherite axe: 1 + 4 + 5 = 10 damage. This axe: 1 + 4 + 15 = 20 damage (2x). Same attack speed.
         super(MATERIAL, 15.0F, -3.0F, properties);
-    }
-
-    @Override
-    public void appendHoverText(ItemStack stack, Item.TooltipContext context, TooltipDisplay display,
-                                Consumer<Component> tooltip, TooltipFlag flag) {
-        tooltip.accept(Component.translatable("tooltip.blackknight.knight_axe").withStyle(s -> s.withColor(0x9A7FC0)));
     }
 }

@@ -55,6 +55,10 @@ import java.util.UUID;
  *                            Afterwards he is dizzy for 2 s.
  *   4. GROUND RUPTURE (any)  drives his axe into the floor and sends a soul-fire shockwave along the
  *                            ground toward you (3 of them in phase 2). Step sideways! No opening.
+ *   5. SUMMON       (any)    raises his axe and calls Shadow Servants (ghosts that teleport behind you
+ *                            and stab/pin you): 5, then 10 once he lost half his health, 20 once he lost 3/4.
+ *   6. GRAB         (close)  picks you up and holds you in the air. Hit him 5-15 times to break free:
+ *                            he staggers (vulnerable 2.5 s). Too slow and he slams you into the ground.
  *
  * - 50 hearts. Armor = full netherite with Protection IV.
  * - Below half health (phase 2) he is faster and attacks more often.
@@ -74,11 +78,12 @@ public class BlackKnight extends WitherSkeleton {
     public static final int POSE_CHARGE = 4;
     public static final int POSE_SPIN = 5;
     public static final int POSE_STAB = 6;
+    public static final int POSE_GRAB = 7;    // holding a player up in the air
     private static final EntityDataAccessor<Integer> DATA_POSE =
             SynchedEntityData.defineId(BlackKnight.class, EntityDataSerializers.INT);
 
     /** What he is doing right now. */
-    private enum Attack { NONE, SLAM, CHARGE, WHIRLWIND, RUPTURE }
+    private enum Attack { NONE, SLAM, CHARGE, WHIRLWIND, RUPTURE, SUMMON, GRAB }
 
     private final ServerBossEvent bossBar;
     private final int hitsToWake;
@@ -97,6 +102,11 @@ public class BlackKnight extends WitherSkeleton {
     private final List<Vec3> ruptureDirs = new ArrayList<>();
     private Vec3 ruptureOrigin;
     private final Set<UUID> alreadyHit = new HashSet<>();
+    private int summonCooldown = 200;
+    private long lastServantStab = -10000;   // all his servants share one stab cooldown
+    private UUID grabbed;                     // player he is holding up (GRAB attack)
+    private int grabHitsToFree;
+    private int grabHitsTaken;
 
     public BlackKnight(EntityType<? extends WitherSkeleton> type, Level level) {
         super(type, level);
@@ -139,6 +149,13 @@ public class BlackKnight extends WitherSkeleton {
                 .add(Attributes.SCALE, SCALE);
     }
 
+    /** Shadow Servants ask this before stabbing: only one stab per 15 s for the whole group. */
+    public boolean tryClaimServantStab(long gameTime) {
+        if (gameTime - lastServantStab < 300) return false;
+        lastServantStab = gameTime;
+        return true;
+    }
+
     public boolean isAwake() {
         return !this.isNoAi();
     }
@@ -156,6 +173,13 @@ public class BlackKnight extends WitherSkeleton {
                 hitsTaken++;
                 if (hitsTaken >= hitsToWake) wakeUp(level, player);
             }
+            return false;
+        }
+        if (grabbed != null && source.getEntity() instanceof Player) {
+            // he's holding someone up: hits only count toward breaking free
+            grabHitsTaken++;
+            clank(level);
+            if (grabHitsTaken >= grabHitsToFree) breakFree(level);
             return false;
         }
         if (vulnerableTicks <= 0) {
@@ -185,7 +209,11 @@ public class BlackKnight extends WitherSkeleton {
     @Override
     public boolean doHurtTarget(ServerLevel level, Entity target) {
         if (attack != Attack.NONE || vulnerableTicks > 0) return false; // busy
-        return super.doHurtTarget(level, target);
+        boolean hit = super.doHurtTarget(level, target);
+        if (hit && target instanceof LivingEntity living) {
+            living.removeEffect(MobEffects.WITHER); // he's a knight, not a wither skeleton: no wither effect
+        }
+        return hit;
     }
 
     @Override
@@ -218,22 +246,30 @@ public class BlackKnight extends WitherSkeleton {
             case CHARGE -> tickCharge(level);
             case WHIRLWIND -> tickWhirlwind(level);
             case RUPTURE -> tickRupture(level);
+            case SUMMON -> tickSummon(level);
+            case GRAB -> tickGrab(level);
             case NONE -> chooseAttack(level);
         }
     }
 
     private void chooseAttack(ServerLevel level) {
         if (attackCooldown > 0) attackCooldown--;
+        if (summonCooldown > 0) summonCooldown--;
         LivingEntity target = this.getTarget();
         if (target == null || !target.isAlive()) {
             if (this.position().distanceTo(home) > LEASH) this.getNavigation().moveTo(home.x, home.y, home.z, 1.0);
             return;
         }
         if (attackCooldown > 0 || !this.hasLineOfSight(target)) return;
+        // 5. SUMMON: sometimes he calls his Shadow Servants instead of attacking
+        if (summonCooldown <= 0 && servantsAlive(level) < 3 && this.random.nextFloat() < 0.35F) {
+            start(level, Attack.SUMMON, target);
+            return;
+        }
         double dist = this.distanceTo(target);
         float roll = this.random.nextFloat();
         if (dist <= 4.5) {
-            start(level, roll < 0.55 ? Attack.SLAM : roll < 0.85 ? Attack.WHIRLWIND : Attack.RUPTURE, target);
+            start(level, roll < 0.4 ? Attack.SLAM : roll < 0.62 ? Attack.WHIRLWIND : roll < 0.85 ? Attack.GRAB : Attack.RUPTURE, target);
         } else if (dist <= 7.5) {
             start(level, roll < 0.6 ? Attack.SLAM : Attack.RUPTURE, target);
         } else if (dist <= 22) {
@@ -260,6 +296,14 @@ public class BlackKnight extends WitherSkeleton {
             case WHIRLWIND -> {
                 setKnightPose(POSE_SPIN);
                 sound(level, SoundEvents.EVOKER_PREPARE_ATTACK, 1.5F, 0.8F);
+            }
+            case GRAB -> {
+                setKnightPose(POSE_GRAB);
+                sound(level, SoundEvents.RAVAGER_ATTACK, 1.5F, 0.6F);
+            }
+            case SUMMON -> {
+                setKnightPose(POSE_WINDUP);
+                sound(level, SoundEvents.EVOKER_PREPARE_SUMMON, 2.0F, 0.6F);
             }
             case RUPTURE -> {
                 ruptureOrigin = this.position();
@@ -422,6 +466,110 @@ public class BlackKnight extends WitherSkeleton {
         if (step > 20) finish(60);
     }
 
+    // ------------------------------------------------------------------ 6. grab
+
+    /**
+     * He reaches out and picks you up, holding you high in the air in front of him.
+     * Hit him 5-15 times (random) to break free: he staggers and becomes vulnerable.
+     * If you don't break free within 5 seconds, he slams you into the ground.
+     */
+    private void tickGrab(ServerLevel level) {
+        attackTicks++;
+        freeze();
+        LivingEntity target = this.getTarget();
+        if (grabbed == null) {
+            if (attackTicks < 8) return; // reaching out
+            if (target instanceof Player player && player.isAlive() && !player.isCreative() && !player.isSpectator()
+                    && this.distanceTo(player) <= 4.0) {
+                grabbed = player.getUUID();
+                grabHitsToFree = 5 + this.random.nextInt(11); // 5..15 hits
+                grabHitsTaken = 0;
+                sound(level, SoundEvents.ANVIL_PLACE, 1.2F, 0.5F);
+            } else {
+                finish(30); // missed the grab
+            }
+            return;
+        }
+        Player player = level.getPlayerByUUID(grabbed);
+        if (player == null || !player.isAlive() || player.isSpectator()) {
+            grabbed = null;
+            finish(40);
+            return;
+        }
+        // hold them up high in front of him
+        Vec3 hand = this.position().add(this.getForward().scale(2.0)).add(0.0, 2.6, 0.0);
+        player.teleportTo(hand.x, hand.y, hand.z);
+        player.setDeltaMovement(Vec3.ZERO);
+        player.resetFallDistance();
+        if (attackTicks % 20 == 0) player.hurtServer(level, this.damageSources().mobAttack(this), 2.0F);
+        if (attackTicks % 4 == 0) level.sendParticles(ParticleTypes.SOUL, hand.x, hand.y + 1.0, hand.z, 2, 0.3, 0.4, 0.3, 0.01);
+        if (attackTicks >= 8 + 100) {
+            // too slow: slammed into the ground
+            Vec3 ground = this.position().add(this.getForward().scale(2.0));
+            player.teleportTo(ground.x, this.getY(), ground.z);
+            grabbed = null;
+            hurtPlayer(level, player, 12.0F, this.getForward(), 0.4, 0.2);
+            level.sendParticles(ParticleTypes.EXPLOSION, ground.x, this.getY() + 0.3, ground.z, 2, 0.4, 0.1, 0.4, 0);
+            sound(level, SoundEvents.ANVIL_LAND, 2.0F, 0.5F);
+            finish(60);
+        }
+    }
+
+    private void breakFree(ServerLevel level) {
+        Player player = level.getPlayerByUUID(grabbed);
+        grabbed = null;
+        if (player != null) {
+            player.push(this.getForward().x * 0.5, 0.2, this.getForward().z * 0.5);
+            player.hurtMarked = true;
+        }
+        sound(level, SoundEvents.IRON_GOLEM_DAMAGE, 1.5F, 0.7F);
+        becomeVulnerable(level, 50); // staggered: your chance to hit him!
+    }
+
+    // ------------------------------------------------------------------ 5. summon Shadow Servants
+
+    /** 5 servants; 10 once he has lost half his health; 20 once he has lost three quarters. */
+    private int servantCount() {
+        float lost = 1.0F - this.getHealth() / this.getMaxHealth();
+        if (lost >= 0.75F) return 20;
+        if (lost >= 0.5F) return 10;
+        return 5;
+    }
+
+    private int servantsAlive(ServerLevel level) {
+        return level.getEntitiesOfClass(ShadowServant.class, this.getBoundingBox().inflate(40.0), Entity::isAlive).size();
+    }
+
+    private void tickSummon(ServerLevel level) {
+        attackTicks++;
+        freeze();
+        if (attackTicks % 2 == 0) {
+            level.sendParticles(ParticleTypes.REVERSE_PORTAL, getX(), getY() + 2.0, getZ(), 12, 1.5, 1.5, 1.5, 0.05);
+        }
+        if (attackTicks < 30) return;
+
+        LivingEntity target = this.getTarget();
+        int count = servantCount();
+        int spawned = 0;
+        for (int tries = 0; tries < count * 4 && spawned < count; tries++) {
+            double angle = this.random.nextDouble() * Math.PI * 2;
+            double r = 2.5 + this.random.nextDouble() * 4.0;
+            Vec3 pos = this.position().add(Math.cos(angle) * r, 0.0, Math.sin(angle) * r);
+            ShadowServant servant = com.blackknight.BlackKnightMod.SHADOW_SERVANT.get().create(level, net.minecraft.world.entity.EntitySpawnReason.MOB_SUMMONED);
+            if (servant == null) break;
+            servant.setPos(pos.x, pos.y, pos.z);
+            if (!level.noCollision(servant, servant.getBoundingBox())) continue; // no room here, try another spot
+            servant.setOwner(this.getUUID());
+            if (target != null) servant.setTarget(target);
+            level.addFreshEntity(servant);
+            level.sendParticles(ParticleTypes.PORTAL, pos.x, pos.y + 1.5, pos.z, 20, 0.3, 1.0, 0.3, 0.3);
+            spawned++;
+        }
+        sound(level, SoundEvents.ENDERMAN_TELEPORT, 2.0F, 0.5F);
+        summonCooldown = 600; // 30 s
+        finish(40);
+    }
+
     // ------------------------------------------------------------------ helpers
 
     private List<Player> playersNear(ServerLevel level, Vec3 center, double radius, double height) {
@@ -479,6 +627,7 @@ public class BlackKnight extends WitherSkeleton {
 
     @Override
     public void die(DamageSource source) {
+        grabbed = null;
         // His weapon item doesn't drop: his axe comes from the loot table instead.
         for (EquipmentSlot slot : EquipmentSlot.values()) {
             this.setItemSlot(slot, ItemStack.EMPTY);
