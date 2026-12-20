@@ -71,6 +71,12 @@ public class ShadowServant extends Monster {
     }
 
     @Override
+    public boolean hurtServer(ServerLevel level, net.minecraft.world.damagesource.DamageSource source, float amount) {
+        if (BlackKnight.isTeam(source.getEntity())) return false; // no friendly fire
+        return super.hurtServer(level, source, amount);
+    }
+
+    @Override
     protected void registerGoals() {
         this.goalSelector.addGoal(0, new FloatGoal(this));
         this.goalSelector.addGoal(2, new MeleeAttackGoal(this, 1.1, false));
@@ -95,11 +101,18 @@ public class ShadowServant extends Monster {
             level.sendParticles(ParticleTypes.SMOKE, getX(), getY() + 0.8, getZ(), 1, 0.2, 0.4, 0.2, 0.0);
         }
 
+        // fight whatever their Black Knight is fighting
+        if (knight != null && knight.getTarget() != null && knight.getTarget().isAlive() && BlackKnight.canHit(knight.getTarget())
+                && (this.getTarget() == null || !this.getTarget().isAlive() || !(this.getTarget() instanceof Player))) {
+            this.setTarget(knight.getTarget());
+        }
+        if (this.getTarget() != null && BlackKnight.isTeam(this.getTarget())) this.setTarget(null);
         LivingEntity target = this.getTarget();
-        if (!(target instanceof Player player) || !player.isAlive() || player.isCreative() || player.isSpectator()) {
+        if (target == null || !BlackKnight.canHit(target)) {
             stabWindup = 0;
             return;
         }
+        LivingEntity player = target;
         if (stabWindup > 0) {
             this.getNavigation().stop();
             this.getLookControl().setLookAt(player);
@@ -113,7 +126,7 @@ public class ShadowServant extends Monster {
         }
     }
 
-    private void teleportBehind(ServerLevel level, Player player) {
+    private void teleportBehind(ServerLevel level, LivingEntity player) {
         Vec3 look = player.getLookAngle();
         Vec3 flat = new Vec3(look.x, 0, look.z);
         flat = flat.lengthSqr() < 1.0E-4 ? new Vec3(0, 0, 1) : flat.normalize();
@@ -125,13 +138,13 @@ public class ShadowServant extends Monster {
         stabWindup = 8; // a short moment to react
     }
 
-    private void stab(ServerLevel level, Player player) {
+    private void stab(ServerLevel level, LivingEntity player) {
         this.entityData.set(DATA_STABBING, true);
         stabPose = 12;
         this.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
         if (this.distanceTo(player) > 3.0) return; // they got away
         player.hurtServer(level, this.damageSources().mobAttack(this), STAB_DAMAGE);
-        Pins.pin(player, level.getGameTime());
+        if (player instanceof Player p) Pins.pin(p, level.getGameTime()); // mobs aren't pinned
         level.playSound(null, player.getX(), player.getY(), player.getZ(), SoundEvents.TRIDENT_HIT, SoundSource.HOSTILE, 1.5F, 0.6F);
         level.sendParticles(ParticleTypes.CRIT, player.getX(), player.getY() + 1.0, player.getZ(), 12, 0.3, 0.4, 0.3, 0.3);
     }

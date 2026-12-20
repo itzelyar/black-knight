@@ -30,6 +30,7 @@ He's animated: he sleeps with his head bowed and his axe planted, raises the axe
 - Below half health he gets **faster** and attacks **more often**.
 - He doesn't drop any armor. His armor is part of him.
 - His hits do **not** give you the Wither effect.
+- **He fights mobs too.** He goes after hostile mobs (zombies, skeletons, creepers...) and iron golems near him, and fights back against anything that hits him. All his attacks work on mobs: he can even grab a mob and slam it into the ground. A mob can wake him up just like you can. Players still come first.
 
 ## Shadow Servants
 Black shadows, 1.5 blocks tall, with a hood, glowing purple eyes, a ragged cape and a black sword. They walk and attack with their sword.
@@ -37,6 +38,7 @@ Black shadows, 1.5 blocks tall, with a hood, glowing purple eyes, a ragged cape 
 - While you're pinned, the other servants can still attack you, and **the Black Knight's hits do 1.5x damage**.
 - All of one Black Knight's servants share **one stab cooldown: 15 seconds**. So you're never stabbed twice in a row.
 - They can drop their sword: the **Shadow Sword** (same damage as a diamond sword, 20% drop chance).
+- They help their Black Knight fight mobs too, and never hurt him or each other. Only players get pinned.
 - They vanish when the Black Knight is gone.
 
 ## Reward: the Black Knight's Axe

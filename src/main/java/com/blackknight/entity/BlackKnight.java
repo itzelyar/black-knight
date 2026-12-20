@@ -57,13 +57,14 @@ import java.util.UUID;
  *                            ground toward you (3 of them in phase 2). Step sideways! No opening.
  *   5. SUMMON       (any)    raises his axe and calls Shadow Servants (ghosts that teleport behind you
  *                            and stab/pin you): 5, then 10 once he lost half his health, 20 once he lost 3/4.
- *   6. GRAB         (close)  picks you up and holds you in the air. Hit him 5-15 times to break free:
+ *   6. GRAB         (close)  picks you (or a mob) up and holds you in the air. Hit him 5-15 times to break free:
  *                            he staggers (vulnerable 2.5 s). Too slow and he slams you into the ground.
  *
  * - 50 hearts. Armor = full netherite with Protection IV.
  * - Below half health (phase 2) he is faster and attacks more often.
  * - Looks: his own model and texture (client/BlackKnightModel). The axe is part of the model.
  */
+/* He also fights other mobs: hostile mobs and iron golems nearby, and anything that attacks him. His attacks hit them too. */
 public class BlackKnight extends WitherSkeleton {
     public static final float MAX_HEALTH = 100.0F;          // 50 hearts
     private static final float PROTECTION_IV = 0.36F;        // Protection IV on all armor blocks 64% of damage
@@ -167,15 +168,16 @@ public class BlackKnight extends WitherSkeleton {
         if (source.is(DamageTypeTags.BYPASSES_INVULNERABILITY)) {
             return super.hurtServer(level, source, amount); // /kill and the void still work
         }
+        if (isTeam(source.getEntity())) return false; // his servants can't hurt him
         if (!isAwake()) {
-            if (source.getEntity() instanceof Player player) {
+            if (source.getEntity() instanceof LivingEntity attacker) {
                 clank(level);
                 hitsTaken++;
-                if (hitsTaken >= hitsToWake) wakeUp(level, player);
+                if (hitsTaken >= hitsToWake) wakeUp(level, attacker);
             }
             return false;
         }
-        if (grabbed != null && source.getEntity() instanceof Player) {
+        if (grabbed != null && source.getEntity() instanceof LivingEntity) {
             // he's holding someone up: hits only count toward breaking free
             grabHitsTaken++;
             clank(level);
@@ -184,6 +186,10 @@ public class BlackKnight extends WitherSkeleton {
         }
         if (vulnerableTicks <= 0) {
             clank(level); // armor too strong: nothing happens
+            if (source.getEntity() instanceof LivingEntity attacker && canHit(attacker)
+                    && (this.getTarget() == null || !this.getTarget().isAlive())) {
+                this.setTarget(attacker); // still fights back
+            }
             return false;
         }
         // Vulnerable: netherite-level armor (attributes) + Protection IV still apply.
@@ -195,9 +201,9 @@ public class BlackKnight extends WitherSkeleton {
         level.sendParticles(ParticleTypes.CRIT, getX(), getY() + getBbHeight() * 0.6, getZ(), 8, 0.4, 0.5, 0.4, 0.2);
     }
 
-    private void wakeUp(ServerLevel level, Player player) {
+    private void wakeUp(ServerLevel level, LivingEntity attacker) {
         this.setNoAi(false);
-        this.setTarget(player);
+        this.setTarget(attacker);
         this.home = this.position();
         level.playSound(null, getX(), getY(), getZ(), SoundEvents.WITHER_SPAWN, SoundSource.HOSTILE, 1.5F, 0.7F);
         level.sendParticles(ParticleTypes.SOUL, getX(), getY() + 1.5, getZ(), 40, 0.8, 1.2, 0.8, 0.05);
@@ -225,6 +231,8 @@ public class BlackKnight extends WitherSkeleton {
             this.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.NETHERITE_AXE));
         }
         if (this.tickCount % 20 == 0) refreshBossBarPlayers(level);
+        if (this.tickCount % 20 == 0) findMobTarget(level);
+        if (this.getTarget() != null && isTeam(this.getTarget())) this.setTarget(null);
         bossBar.setProgress(this.getHealth() / this.getMaxHealth());
 
         if (!enraged && this.getHealth() <= this.getMaxHealth() / 2) {
@@ -365,7 +373,7 @@ public class BlackKnight extends WitherSkeleton {
         level.playSound(null, slamTarget.x, slamTarget.y, slamTarget.z, SoundEvents.GENERIC_EXPLODE, SoundSource.HOSTILE, 1.0F, 0.8F);
         level.sendParticles(ParticleTypes.EXPLOSION, slamTarget.x, slamTarget.y + 0.3, slamTarget.z, 3, 0.6, 0.1, 0.6, 0);
         boolean hit = false;
-        for (Player p : playersNear(level, slamTarget, radius, 2.0)) {
+        for (LivingEntity p : playersNear(level, slamTarget, radius, 2.0)) {
             hurtPlayer(level, p, 16.0F, p.position().subtract(slamTarget), 0.3, 0.7);
             hit = true;
         }
@@ -399,7 +407,7 @@ public class BlackKnight extends WitherSkeleton {
         level.sendParticles(ParticleTypes.SOUL, getX(), getY() + 1.0, getZ(), 2, 0.3, 0.5, 0.3, 0.01);
         if (dashTick % 4 == 0) sound(level, SoundEvents.RAVAGER_STEP, 1.2F, 0.7F);
 
-        for (Player p : playersNear(level, this.position(), 1.8, 2.5)) {
+        for (LivingEntity p : playersNear(level, this.position(), 1.8, 2.5)) {
             hurtPlayer(level, p, 14.0F, chargeDir, 1.4, 0.6);
             finish(60);
             return;
@@ -428,7 +436,7 @@ public class BlackKnight extends WitherSkeleton {
         if (spinTick % 6 == 0) {
             sound(level, SoundEvents.PLAYER_ATTACK_SWEEP, 1.5F, 0.6F);
             ring(level, this.position().add(0, 1.2, 0), 3.0, ParticleTypes.SWEEP_ATTACK, 8);
-            for (Player p : playersNear(level, this.position(), radius, 2.5)) {
+            for (LivingEntity p : playersNear(level, this.position(), radius, 2.5)) {
                 hurtPlayer(level, p, 8.0F, p.position().subtract(this.position()), 1.2, 0.4);
             }
         }
@@ -456,7 +464,7 @@ public class BlackKnight extends WitherSkeleton {
                 level.sendParticles(ParticleTypes.SOUL_FIRE_FLAME, p.x, p.y + 0.2, p.z, 6, 0.3, 0.3, 0.3, 0.05);
                 level.sendParticles(ParticleTypes.LARGE_SMOKE, p.x, p.y + 0.1, p.z, 2, 0.2, 0.1, 0.2, 0.01);
                 if (step % 3 == 0) level.playSound(null, p.x, p.y, p.z, SoundEvents.GENERIC_EXPLODE, SoundSource.HOSTILE, 0.6F, 1.4F);
-                for (Player pl : playersNear(level, p, 1.4, 2.5)) {
+                for (LivingEntity pl : playersNear(level, p, 1.4, 2.5)) {
                     if (alreadyHit.add(pl.getUUID())) {
                         hurtPlayer(level, pl, 10.0F, dir, 0.3, 1.0); // launched into the air
                     }
@@ -479,9 +487,9 @@ public class BlackKnight extends WitherSkeleton {
         LivingEntity target = this.getTarget();
         if (grabbed == null) {
             if (attackTicks < 8) return; // reaching out
-            if (target instanceof Player player && player.isAlive() && !player.isCreative() && !player.isSpectator()
-                    && this.distanceTo(player) <= 4.0) {
-                grabbed = player.getUUID();
+            if (target != null && canHit(target) && target.getBbWidth() <= 1.5F && target.getBbHeight() <= 3.0F
+                    && this.distanceTo(target) <= 4.0) {
+                grabbed = target.getUUID();
                 grabHitsToFree = 5 + this.random.nextInt(11); // 5..15 hits
                 grabHitsTaken = 0;
                 sound(level, SoundEvents.ANVIL_PLACE, 1.2F, 0.5F);
@@ -490,7 +498,7 @@ public class BlackKnight extends WitherSkeleton {
             }
             return;
         }
-        Player player = level.getPlayerByUUID(grabbed);
+        LivingEntity player = level.getEntity(grabbed) instanceof LivingEntity held ? held : null;
         if (player == null || !player.isAlive() || player.isSpectator()) {
             grabbed = null;
             finish(40);
@@ -503,7 +511,8 @@ public class BlackKnight extends WitherSkeleton {
         player.resetFallDistance();
         if (attackTicks % 20 == 0) player.hurtServer(level, this.damageSources().mobAttack(this), 2.0F);
         if (attackTicks % 4 == 0) level.sendParticles(ParticleTypes.SOUL, hand.x, hand.y + 1.0, hand.z, 2, 0.3, 0.4, 0.3, 0.01);
-        if (attackTicks >= 8 + 100) {
+        // players get 5 s to break free; mobs can't fight back, so they're slammed after 2 s
+        if (attackTicks >= 8 + (player instanceof Player ? 100 : 40)) {
             // too slow: slammed into the ground
             Vec3 ground = this.position().add(this.getForward().scale(2.0));
             player.teleportTo(ground.x, this.getY(), ground.z);
@@ -516,7 +525,7 @@ public class BlackKnight extends WitherSkeleton {
     }
 
     private void breakFree(ServerLevel level) {
-        Player player = level.getPlayerByUUID(grabbed);
+        LivingEntity player = level.getEntity(grabbed) instanceof LivingEntity held ? held : null;
         grabbed = null;
         if (player != null) {
             player.push(this.getForward().x * 0.5, 0.2, this.getForward().z * 0.5);
@@ -572,22 +581,53 @@ public class BlackKnight extends WitherSkeleton {
 
     // ------------------------------------------------------------------ helpers
 
-    private List<Player> playersNear(ServerLevel level, Vec3 center, double radius, double height) {
+    /** The Black Knight and his Shadow Servants never hurt each other. */
+    public static boolean isTeam(Entity e) {
+        return e instanceof BlackKnight || e instanceof ShadowServant;
+    }
+
+    /** Something his attacks can hit: players (not creative/spectator) and any other mob, but not his own team. */
+    public static boolean canHit(LivingEntity e) {
+        if (!e.isAlive() || isTeam(e) || e instanceof net.minecraft.world.entity.decoration.ArmorStand) return false;
+        if (e instanceof Player p) return !p.isSpectator() && !p.isCreative();
+        return true;
+    }
+
+    /** Mobs he goes after by himself: hostile mobs (zombies, skeletons, creepers...) and iron golems. */
+    public static boolean isFoe(LivingEntity e) {
+        return canHit(e) && !(e instanceof Player)
+                && (e.getType().getCategory() == net.minecraft.world.entity.MobCategory.MONSTER || e.getType() == net.minecraft.world.entity.EntityTypes.IRON_GOLEM);
+    }
+
+    private List<LivingEntity> playersNear(ServerLevel level, Vec3 center, double radius, double height) {
         AABB area = new AABB(center, center).inflate(radius, height, radius);
-        List<Player> result = new ArrayList<>();
-        for (Player p : level.getEntitiesOfClass(Player.class, area, p -> p.isAlive() && !p.isSpectator() && !p.isCreative())) {
+        List<LivingEntity> result = new ArrayList<>();
+        for (LivingEntity p : level.getEntitiesOfClass(LivingEntity.class, area, BlackKnight::canHit)) {
             double dx = p.getX() - center.x, dz = p.getZ() - center.z;
             if (dx * dx + dz * dz <= radius * radius) result.add(p);
         }
         return result;
     }
 
-    private void hurtPlayer(ServerLevel level, Player player, float damage, Vec3 pushDir, double push, double up) {
-        player.hurtServer(level, this.damageSources().mobAttack(this), damage);
+    private void hurtPlayer(ServerLevel level, LivingEntity victim, float damage, Vec3 pushDir, double push, double up) {
+        victim.hurtServer(level, this.damageSources().mobAttack(this), damage);
         Vec3 flat = new Vec3(pushDir.x, 0, pushDir.z);
         if (flat.lengthSqr() > 1.0E-4) flat = flat.normalize();
-        player.push(flat.x * push, up, flat.z * push);
-        player.hurtMarked = true;
+        victim.push(flat.x * push, up, flat.z * push);
+        victim.hurtMarked = true;
+    }
+
+    /** With no target, look for hostile mobs nearby to fight. Players still come first (vanilla target goals). */
+    private void findMobTarget(ServerLevel level) {
+        LivingEntity current = this.getTarget();
+        if (current != null && current.isAlive() && !isTeam(current)) return;
+        LivingEntity best = null;
+        double bestDist = 16.0 * 16.0;
+        for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, this.getBoundingBox().inflate(16.0, 6.0, 16.0), BlackKnight::isFoe)) {
+            double d = this.distanceToSqr(e);
+            if (d < bestDist && this.hasLineOfSight(e)) { best = e; bestDist = d; }
+        }
+        if (best != null) this.setTarget(best);
     }
 
     private void ring(ServerLevel level, Vec3 center, double radius, net.minecraft.core.particles.ParticleOptions type, int count) {
