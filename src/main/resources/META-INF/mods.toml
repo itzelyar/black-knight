@@ -1,0 +1,25 @@
+modLoader="javafml"
+loaderVersion="[65,)"
+license="MIT"
+
+[[mods]]
+modId="blackknight"
+version="1.0.0"
+displayName="Black Knight"
+authors="itzelyar"
+description='''A boss on top of a giant tower. Only 24 towers exist, all in plains near spawn.
+Dodge his axe slam so it gets stuck in the ground, then strike. Drops the Black Knight's Axe.'''
+
+[[dependencies.blackknight]]
+    modId="forge"
+    mandatory=true
+    versionRange="[65,)"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.blackknight]]
+    modId="minecraft"
+    mandatory=true
+    versionRange="[26.2,26.3)"
+    ordering="NONE"
+    side="BOTH"
