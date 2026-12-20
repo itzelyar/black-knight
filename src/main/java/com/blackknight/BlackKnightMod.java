@@ -26,10 +26,10 @@ public final class BlackKnightMod {
     public static final DeferredRegister<Item> ITEMS = DeferredRegister.create(ForgeRegistries.ITEMS, MODID);
     public static final DeferredRegister<EntityType<?>> ENTITIES = DeferredRegister.create(ForgeRegistries.ENTITY_TYPES, MODID);
 
-    /** The boss. Size is for scale 1.0; the scale attribute makes him 1.6x bigger. */
+    /** The boss. Size at scale 1.0; the scale attribute makes him 1.6x bigger (about 3.4 blocks tall with horns). */
     public static final RegistryObject<EntityType<BlackKnight>> BLACK_KNIGHT = ENTITIES.register("black_knight",
             () -> EntityType.Builder.of(BlackKnight::new, MobCategory.MONSTER)
-                    .sized(0.7F, 2.4F)
+                    .sized(0.9F, 2.0F)
                     .fireImmune()
                     .clientTrackingRange(10)
                     .build(ENTITIES.key("black_knight")));

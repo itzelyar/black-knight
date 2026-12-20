@@ -2,6 +2,9 @@ package com.blackknight.entity;
 
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.syncher.EntityDataAccessor;
+import net.minecraft.network.syncher.EntityDataSerializers;
+import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.server.level.ServerBossEvent;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -10,6 +13,7 @@ import net.minecraft.sounds.SoundSource;
 import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.BossEvent;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
@@ -29,44 +33,70 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 
 /**
  * The Black Knight.
  *
  * - He waits, asleep (no AI), on top of his tower. No boss bar yet.
  * - Hit him 1-5 times (random) and he wakes up: boss bar appears and he attacks.
- * - Normal hits do NOTHING to him (his armor clanks).
- * - His big attack is an AXE SLAM: he winds up (watch for the red marks on the ground!) and slams
- *   where you were standing. If you move away in time, he misses and his AXE GETS STUCK in the
- *   ground for 4 seconds. Only then can you damage him.
+ * - Normal hits do NOTHING to him (his armor clanks). He can only be hurt while he is
+ *   VULNERABLE: bent over with his axe in the ground. Every attack except the Ground Rupture
+ *   gives you a chance to make him vulnerable:
+ *
+ *   1. AXE SLAM     (close)  winds up over his head, red marks show where it lands. Dodge it and his
+ *                            axe gets stuck in the ground for 4 s.
+ *   2. SHADOW CHARGE (far)   scrapes the ground, then charges in a straight line. If he misses and runs
+ *                            into a wall (like the battlements), he is stunned for 3 s.
+ *   3. WHIRLWIND    (close)  spins with his axe out for 1.5 s, hitting everything around him.
+ *                            Afterwards he is dizzy for 2 s.
+ *   4. GROUND RUPTURE (any)  drives his axe into the floor and sends a soul-fire shockwave along the
+ *                            ground toward you (3 of them in phase 2). Step sideways! No opening.
+ *
  * - 50 hearts. Armor = full netherite with Protection IV.
- * - Below half health he gets faster and winds up quicker.
+ * - Below half health (phase 2) he is faster and attacks more often.
+ * - Looks: his own model and texture (client/BlackKnightModel). The axe is part of the model.
  */
 public class BlackKnight extends WitherSkeleton {
     public static final float MAX_HEALTH = 100.0F;          // 50 hearts
     private static final float PROTECTION_IV = 0.36F;        // Protection IV on all armor blocks 64% of damage
-    private static final double SCALE = 1.6;                 // 1.6x bigger than a normal wither skeleton
-
-    private static final int SLAM_RANGE = 7;                 // starts a slam when you are this close
-    private static final int WINDUP_TICKS = 25;              // 1.25 s warning before the slam
-    private static final int WINDUP_TICKS_ENRAGED = 17;
-    private static final double SLAM_RADIUS = 2.3;           // the slam hits everything this close to the marked spot
-    private static final float SLAM_DAMAGE = 16.0F;
-    private static final int STUCK_TICKS = 80;               // axe stuck in the ground: 4 s to hit him
-    private static final int SLAM_COOLDOWN = 70;
+    private static final double SCALE = 1.6;                 // 1.6x bigger
     private static final int LEASH = 12;                     // he doesn't wander further than this from his spot
+
+    // Pose shown by the model (synced to everyone's game so they see the same animation)
+    public static final int POSE_NORMAL = 0;
+    public static final int POSE_WINDUP = 1;
+    public static final int POSE_STUCK = 2;   // vulnerable: bent over, axe in the ground
+    public static final int POSE_ASLEEP = 3;
+    public static final int POSE_CHARGE = 4;
+    public static final int POSE_SPIN = 5;
+    public static final int POSE_STAB = 6;
+    private static final EntityDataAccessor<Integer> DATA_POSE =
+            SynchedEntityData.defineId(BlackKnight.class, EntityDataSerializers.INT);
+
+    /** What he is doing right now. */
+    private enum Attack { NONE, SLAM, CHARGE, WHIRLWIND, RUPTURE }
 
     private final ServerBossEvent bossBar;
     private final int hitsToWake;
     private int hitsTaken;
 
-    private int slamCooldown = 40;
-    private int windup;
-    private Vec3 slamTarget;
-    private int stuckTicks;
+    private Attack attack = Attack.NONE;
+    private int attackTicks;          // ticks spent in the current attack
+    private int attackCooldown = 40;  // ticks until he may start another attack
+    private int vulnerableTicks;      // > 0: he can be hurt
     private boolean enraged;
     private Vec3 home;
+
+    // per-attack data
+    private Vec3 slamTarget;
+    private Vec3 chargeDir;
+    private final List<Vec3> ruptureDirs = new ArrayList<>();
+    private Vec3 ruptureOrigin;
+    private final Set<UUID> alreadyHit = new HashSet<>();
 
     public BlackKnight(EntityType<? extends WitherSkeleton> type, Level level) {
         super(type, level);
@@ -77,13 +107,31 @@ public class BlackKnight extends WitherSkeleton {
         this.setPersistenceRequired();
         this.setNoAi(true); // asleep until woken up (saved with the entity, so he stays asleep after reloading)
         this.xpReward = 500;
-        equipGear();
+        this.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.NETHERITE_AXE));
+    }
+
+    @Override
+    protected void defineSynchedData(SynchedEntityData.Builder builder) {
+        super.defineSynchedData(builder);
+        builder.define(DATA_POSE, POSE_NORMAL);
+    }
+
+    /** Which pose the model should show. */
+    public int getKnightPose() {
+        if (this.isNoAi()) return POSE_ASLEEP;
+        return this.entityData.get(DATA_POSE);
+    }
+
+    private void setKnightPose(int pose) {
+        if (this.entityData.get(DATA_POSE) != pose) this.entityData.set(DATA_POSE, pose);
     }
 
     public static AttributeSupplier.Builder createAttributes() {
-        // Armor/toughness come from his netherite armor pieces, exactly like a player in full netherite.
+        // Armor 20 + toughness 12 = exactly what a full set of netherite armor gives a player.
         return Monster.createMonsterAttributes()
                 .add(Attributes.MAX_HEALTH, MAX_HEALTH)
+                .add(Attributes.ARMOR, 20.0)
+                .add(Attributes.ARMOR_TOUGHNESS, 12.0)
                 .add(Attributes.ATTACK_DAMAGE, 2.0)          // + the netherite axe he holds
                 .add(Attributes.MOVEMENT_SPEED, 0.27)
                 .add(Attributes.FOLLOW_RANGE, 40.0)
@@ -91,19 +139,11 @@ public class BlackKnight extends WitherSkeleton {
                 .add(Attributes.SCALE, SCALE);
     }
 
-    private void equipGear() {
-        this.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.NETHERITE_HELMET));
-        this.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.NETHERITE_CHESTPLATE));
-        this.setItemSlot(EquipmentSlot.LEGS, new ItemStack(Items.NETHERITE_LEGGINGS));
-        this.setItemSlot(EquipmentSlot.FEET, new ItemStack(Items.NETHERITE_BOOTS));
-        this.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.NETHERITE_AXE));
-    }
-
     public boolean isAwake() {
         return !this.isNoAi();
     }
 
-    // ------------------------------------------------------------------ taking damage
+    // ================================================================== taking damage
 
     @Override
     public boolean hurtServer(ServerLevel level, DamageSource source, float amount) {
@@ -114,17 +154,15 @@ public class BlackKnight extends WitherSkeleton {
             if (source.getEntity() instanceof Player player) {
                 clank(level);
                 hitsTaken++;
-                if (hitsTaken >= hitsToWake) {
-                    wakeUp(level, player);
-                }
+                if (hitsTaken >= hitsToWake) wakeUp(level, player);
             }
             return false;
         }
-        if (stuckTicks <= 0) {
+        if (vulnerableTicks <= 0) {
             clank(level); // armor too strong: nothing happens
             return false;
         }
-        // Axe is stuck: he can be hurt. Netherite armor (from his equipment) + Protection IV.
+        // Vulnerable: netherite-level armor (attributes) + Protection IV still apply.
         return super.hurtServer(level, source, amount * PROTECTION_IV);
     }
 
@@ -142,32 +180,23 @@ public class BlackKnight extends WitherSkeleton {
         refreshBossBarPlayers(level);
     }
 
-    // ------------------------------------------------------------------ fighting
+    // ================================================================== main loop
 
     @Override
     public boolean doHurtTarget(ServerLevel level, Entity target) {
-        if (windup > 0 || stuckTicks > 0) {
-            return false; // busy slamming / pulling the axe out
-        }
+        if (attack != Attack.NONE || vulnerableTicks > 0) return false; // busy
         return super.doHurtTarget(level, target);
     }
 
     @Override
     protected void customServerAiStep(ServerLevel level) {
         super.customServerAiStep(level);
-        if (!isAwake()) {
-            return;
-        }
-        if (home == null) {
-            home = this.position();
-        }
-        // always hold the axe (vanilla would give wither skeletons a stone sword)
+        if (!isAwake()) return;
+        if (home == null) home = this.position();
         if (!this.getMainHandItem().is(Items.NETHERITE_AXE)) {
             this.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.NETHERITE_AXE));
         }
-        if (this.tickCount % 20 == 0) {
-            refreshBossBarPlayers(level);
-        }
+        if (this.tickCount % 20 == 0) refreshBossBarPlayers(level);
         bossBar.setProgress(this.getHealth() / this.getMaxHealth());
 
         if (!enraged && this.getHealth() <= this.getMaxHealth() / 2) {
@@ -180,84 +209,253 @@ public class BlackKnight extends WitherSkeleton {
             level.sendParticles(ParticleTypes.SOUL_FIRE_FLAME, getX(), getY() + 0.3, getZ(), 2, 0.4, 0.1, 0.4, 0.01);
         }
 
-        if (stuckTicks > 0) {
-            tickStuck(level);
-        } else if (windup > 0) {
-            tickWindup(level);
-        } else {
-            if (slamCooldown > 0) slamCooldown--;
-            LivingEntity target = this.getTarget();
-            if (target != null && target.isAlive() && slamCooldown <= 0
-                    && this.distanceTo(target) <= SLAM_RANGE && this.hasLineOfSight(target)) {
-                startWindup(level, target);
-            } else if (target == null && this.position().distanceTo(home) > LEASH) {
-                this.getNavigation().moveTo(home.x, home.y, home.z, 1.0); // walk back to his spot
-            }
+        if (vulnerableTicks > 0) {
+            tickVulnerable(level);
+            return;
+        }
+        switch (attack) {
+            case SLAM -> tickSlam(level);
+            case CHARGE -> tickCharge(level);
+            case WHIRLWIND -> tickWhirlwind(level);
+            case RUPTURE -> tickRupture(level);
+            case NONE -> chooseAttack(level);
         }
     }
 
-    private void startWindup(ServerLevel level, LivingEntity target) {
-        windup = enraged ? WINDUP_TICKS_ENRAGED : WINDUP_TICKS;
-        slamTarget = target.position();
-        level.playSound(null, getX(), getY(), getZ(), SoundEvents.EVOKER_PREPARE_ATTACK, SoundSource.HOSTILE, 1.5F, 0.5F);
+    private void chooseAttack(ServerLevel level) {
+        if (attackCooldown > 0) attackCooldown--;
+        LivingEntity target = this.getTarget();
+        if (target == null || !target.isAlive()) {
+            if (this.position().distanceTo(home) > LEASH) this.getNavigation().moveTo(home.x, home.y, home.z, 1.0);
+            return;
+        }
+        if (attackCooldown > 0 || !this.hasLineOfSight(target)) return;
+        double dist = this.distanceTo(target);
+        float roll = this.random.nextFloat();
+        if (dist <= 4.5) {
+            start(level, roll < 0.55 ? Attack.SLAM : roll < 0.85 ? Attack.WHIRLWIND : Attack.RUPTURE, target);
+        } else if (dist <= 7.5) {
+            start(level, roll < 0.6 ? Attack.SLAM : Attack.RUPTURE, target);
+        } else if (dist <= 22) {
+            start(level, roll < 0.6 ? Attack.CHARGE : Attack.RUPTURE, target);
+        }
     }
 
-    private void tickWindup(ServerLevel level) {
-        windup--;
+    private void start(ServerLevel level, Attack next, LivingEntity target) {
+        attack = next;
+        attackTicks = 0;
+        alreadyHit.clear();
+        switch (next) {
+            case SLAM -> {
+                slamTarget = target.position();
+                setKnightPose(POSE_WINDUP);
+                sound(level, SoundEvents.EVOKER_PREPARE_ATTACK, 1.5F, 0.5F);
+            }
+            case CHARGE -> {
+                Vec3 d = target.position().subtract(this.position());
+                chargeDir = new Vec3(d.x, 0, d.z).normalize();
+                setKnightPose(POSE_CHARGE);
+                sound(level, SoundEvents.RAVAGER_ROAR, 1.5F, 0.9F);
+            }
+            case WHIRLWIND -> {
+                setKnightPose(POSE_SPIN);
+                sound(level, SoundEvents.EVOKER_PREPARE_ATTACK, 1.5F, 0.8F);
+            }
+            case RUPTURE -> {
+                ruptureOrigin = this.position();
+                Vec3 d = target.position().subtract(this.position());
+                Vec3 dir = new Vec3(d.x, 0, d.z).normalize();
+                ruptureDirs.clear();
+                ruptureDirs.add(dir);
+                if (enraged) { // a fan of three shockwaves
+                    ruptureDirs.add(rotateY(dir, 0.45));
+                    ruptureDirs.add(rotateY(dir, -0.45));
+                }
+                setKnightPose(POSE_WINDUP);
+                sound(level, SoundEvents.EVOKER_PREPARE_ATTACK, 1.5F, 0.4F);
+            }
+            default -> {}
+        }
+    }
+
+    private void finish(int cooldown) {
+        attack = Attack.NONE;
+        attackCooldown = enraged ? cooldown / 2 : cooldown;
+        setKnightPose(POSE_NORMAL);
+    }
+
+    private void becomeVulnerable(ServerLevel level, int ticks) {
+        attack = Attack.NONE;
+        vulnerableTicks = ticks;
+        setKnightPose(POSE_STUCK);
+        sound(level, SoundEvents.IRON_GOLEM_DAMAGE, 1.5F, 0.5F);
+    }
+
+    private void tickVulnerable(ServerLevel level) {
+        vulnerableTicks--;
+        freeze();
+        if (vulnerableTicks % 4 == 0) {
+            level.sendParticles(ParticleTypes.CRIT, getX(), getY() + getBbHeight() * 0.6, getZ(), 2, 0.4, 0.4, 0.4, 0.05);
+            Vec3 front = this.position().add(this.getForward().scale(2.2));
+            level.sendParticles(ParticleTypes.LARGE_SMOKE, front.x, front.y + 0.2, front.z, 2, 0.2, 0.1, 0.2, 0.01);
+        }
+        if (vulnerableTicks == 0) {
+            finish(50);
+            sound(level, SoundEvents.ANVIL_PLACE, 1.0F, 0.6F);
+        }
+    }
+
+    // ------------------------------------------------------------------ 1. axe slam
+
+    private void tickSlam(ServerLevel level) {
+        attackTicks++;
         freeze();
         this.getLookControl().setLookAt(slamTarget.x, slamTarget.y + 1.0, slamTarget.z);
-        // warning marks on the ground where the axe will land: MOVE!
-        if (windup % 3 == 0) {
-            for (int i = 0; i < 12; i++) {
-                double a = Math.PI * 2 * i / 12;
-                level.sendParticles(ParticleTypes.ANGRY_VILLAGER,
-                        slamTarget.x + Math.cos(a) * SLAM_RADIUS, slamTarget.y + 0.2, slamTarget.z + Math.sin(a) * SLAM_RADIUS,
-                        1, 0, 0, 0, 0);
-            }
-        }
-        if (windup == 0) {
-            slam(level);
-        }
-    }
+        int windup = enraged ? 17 : 25;
+        double radius = 2.3;
+        if (attackTicks % 3 == 0) ring(level, slamTarget, radius, ParticleTypes.ANGRY_VILLAGER, 12);
+        if (attackTicks < windup) return;
 
-    private void slam(ServerLevel level) {
-        this.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
+        this.swing(InteractionHand.MAIN_HAND);
         level.playSound(null, slamTarget.x, slamTarget.y, slamTarget.z, SoundEvents.ANVIL_LAND, SoundSource.HOSTILE, 2.0F, 0.5F);
         level.playSound(null, slamTarget.x, slamTarget.y, slamTarget.z, SoundEvents.GENERIC_EXPLODE, SoundSource.HOSTILE, 1.0F, 0.8F);
         level.sendParticles(ParticleTypes.EXPLOSION, slamTarget.x, slamTarget.y + 0.3, slamTarget.z, 3, 0.6, 0.1, 0.6, 0);
-
-        boolean hitSomeone = false;
-        AABB area = new AABB(slamTarget, slamTarget).inflate(SLAM_RADIUS, 2.0, SLAM_RADIUS);
-        for (Player player : level.getEntitiesOfClass(Player.class, area, p -> p.isAlive() && !p.isSpectator() && !p.isCreative())) {
-            double dx = player.getX() - slamTarget.x;
-            double dz = player.getZ() - slamTarget.z;
-            if (dx * dx + dz * dz <= SLAM_RADIUS * SLAM_RADIUS) {
-                player.hurtServer(level, this.damageSources().mobAttack(this), SLAM_DAMAGE);
-                player.push(dx * 0.3, 0.7, dz * 0.3);
-                player.hurtMarked = true;
-                hitSomeone = true;
-            }
+        boolean hit = false;
+        for (Player p : playersNear(level, slamTarget, radius, 2.0)) {
+            hurtPlayer(level, p, 16.0F, p.position().subtract(slamTarget), 0.3, 0.7);
+            hit = true;
         }
-        if (hitSomeone) {
-            slamCooldown = SLAM_COOLDOWN;
-        } else {
-            // Missed! The axe is stuck in the ground. Now he can be hurt.
-            stuckTicks = STUCK_TICKS;
-            level.playSound(null, getX(), getY(), getZ(), SoundEvents.IRON_GOLEM_DAMAGE, SoundSource.HOSTILE, 1.5F, 0.5F);
+        if (hit) finish(70);
+        else becomeVulnerable(level, 80); // missed: axe stuck in the ground for 4 s
+    }
+
+    // ------------------------------------------------------------------ 2. shadow charge
+
+    private void tickCharge(ServerLevel level) {
+        attackTicks++;
+        int windup = enraged ? 12 : 18;
+        if (attackTicks < windup) {
+            freeze();
+            this.getLookControl().setLookAt(this.getX() + chargeDir.x, this.getEyeY(), this.getZ() + chargeDir.z);
+            if (attackTicks % 2 == 0) {
+                level.sendParticles(ParticleTypes.LARGE_SMOKE, getX(), getY() + 0.1, getZ(), 3, 0.4, 0.05, 0.4, 0.02);
+            }
+            return;
+        }
+        int dashTick = attackTicks - windup;
+        if (dashTick > 26) { // ran out of steam without hitting anything
+            finish(60);
+            return;
+        }
+        double speed = enraged ? 1.0 : 0.85;
+        this.getNavigation().stop();
+        this.setDeltaMovement(chargeDir.x * speed, this.getDeltaMovement().y, chargeDir.z * speed);
+        this.setYRot((float) (Mth.atan2(chargeDir.z, chargeDir.x) * Mth.RAD_TO_DEG) - 90.0F);
+        this.yBodyRot = this.getYRot();
+        level.sendParticles(ParticleTypes.SOUL, getX(), getY() + 1.0, getZ(), 2, 0.3, 0.5, 0.3, 0.01);
+        if (dashTick % 4 == 0) sound(level, SoundEvents.RAVAGER_STEP, 1.2F, 0.7F);
+
+        for (Player p : playersNear(level, this.position(), 1.8, 2.5)) {
+            hurtPlayer(level, p, 14.0F, chargeDir, 1.4, 0.6);
+            finish(60);
+            return;
+        }
+        if (dashTick > 2 && this.horizontalCollision) {
+            // Slammed into a wall: stunned!
+            level.sendParticles(ParticleTypes.EXPLOSION, getX() + chargeDir.x, getY() + 1.5, getZ() + chargeDir.z, 2, 0.3, 0.3, 0.3, 0);
+            sound(level, SoundEvents.ANVIL_LAND, 2.0F, 0.6F);
+            this.setDeltaMovement(Vec3.ZERO);
+            becomeVulnerable(level, 60);
         }
     }
 
-    private void tickStuck(ServerLevel level) {
-        stuckTicks--;
+    // ------------------------------------------------------------------ 3. whirlwind
+
+    private void tickWhirlwind(ServerLevel level) {
+        attackTicks++;
         freeze();
-        if (slamTarget != null && stuckTicks % 4 == 0) {
-            level.sendParticles(ParticleTypes.LARGE_SMOKE, slamTarget.x, slamTarget.y + 0.2, slamTarget.z, 2, 0.2, 0.1, 0.2, 0.01);
-            level.sendParticles(ParticleTypes.CRIT, getX(), getY() + getBbHeight() * 0.6, getZ(), 2, 0.4, 0.4, 0.4, 0.05);
+        int windup = enraged ? 8 : 12;
+        double radius = 4.5;
+        if (attackTicks < windup) {
+            if (attackTicks % 3 == 0) ring(level, this.position(), radius, ParticleTypes.ANGRY_VILLAGER, 16);
+            return;
         }
-        if (stuckTicks == 0) {
-            slamCooldown = SLAM_COOLDOWN;
-            level.playSound(null, getX(), getY(), getZ(), SoundEvents.ANVIL_PLACE, SoundSource.HOSTILE, 1.0F, 0.6F);
+        int spinTick = attackTicks - windup;
+        if (spinTick % 6 == 0) {
+            sound(level, SoundEvents.PLAYER_ATTACK_SWEEP, 1.5F, 0.6F);
+            ring(level, this.position().add(0, 1.2, 0), 3.0, ParticleTypes.SWEEP_ATTACK, 8);
+            for (Player p : playersNear(level, this.position(), radius, 2.5)) {
+                hurtPlayer(level, p, 8.0F, p.position().subtract(this.position()), 1.2, 0.4);
+            }
         }
+        if (spinTick >= 30) {
+            level.sendParticles(ParticleTypes.POOF, getX(), getY() + 2.5, getZ(), 10, 0.3, 0.2, 0.3, 0.02);
+            becomeVulnerable(level, 40); // dizzy for 2 s
+        }
+    }
+
+    // ------------------------------------------------------------------ 4. ground rupture
+
+    private void tickRupture(ServerLevel level) {
+        attackTicks++;
+        freeze();
+        int windup = enraged ? 14 : 20;
+        if (attackTicks < windup) return;
+        if (attackTicks == windup) {
+            setKnightPose(POSE_STAB);
+            sound(level, SoundEvents.ANVIL_LAND, 2.0F, 0.4F);
+        }
+        int step = (attackTicks - windup) / 2 + 1;   // the wave moves 1 block every 2 ticks
+        if ((attackTicks - windup) % 2 == 0 && step <= 18) {
+            for (Vec3 dir : ruptureDirs) {
+                Vec3 p = ruptureOrigin.add(dir.scale(step + 1));
+                level.sendParticles(ParticleTypes.SOUL_FIRE_FLAME, p.x, p.y + 0.2, p.z, 6, 0.3, 0.3, 0.3, 0.05);
+                level.sendParticles(ParticleTypes.LARGE_SMOKE, p.x, p.y + 0.1, p.z, 2, 0.2, 0.1, 0.2, 0.01);
+                if (step % 3 == 0) level.playSound(null, p.x, p.y, p.z, SoundEvents.GENERIC_EXPLODE, SoundSource.HOSTILE, 0.6F, 1.4F);
+                for (Player pl : playersNear(level, p, 1.4, 2.5)) {
+                    if (alreadyHit.add(pl.getUUID())) {
+                        hurtPlayer(level, pl, 10.0F, dir, 0.3, 1.0); // launched into the air
+                    }
+                }
+            }
+        }
+        if (step > 20) finish(60);
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private List<Player> playersNear(ServerLevel level, Vec3 center, double radius, double height) {
+        AABB area = new AABB(center, center).inflate(radius, height, radius);
+        List<Player> result = new ArrayList<>();
+        for (Player p : level.getEntitiesOfClass(Player.class, area, p -> p.isAlive() && !p.isSpectator() && !p.isCreative())) {
+            double dx = p.getX() - center.x, dz = p.getZ() - center.z;
+            if (dx * dx + dz * dz <= radius * radius) result.add(p);
+        }
+        return result;
+    }
+
+    private void hurtPlayer(ServerLevel level, Player player, float damage, Vec3 pushDir, double push, double up) {
+        player.hurtServer(level, this.damageSources().mobAttack(this), damage);
+        Vec3 flat = new Vec3(pushDir.x, 0, pushDir.z);
+        if (flat.lengthSqr() > 1.0E-4) flat = flat.normalize();
+        player.push(flat.x * push, up, flat.z * push);
+        player.hurtMarked = true;
+    }
+
+    private void ring(ServerLevel level, Vec3 center, double radius, net.minecraft.core.particles.ParticleOptions type, int count) {
+        for (int i = 0; i < count; i++) {
+            double a = Math.PI * 2 * i / count;
+            level.sendParticles(type, center.x + Math.cos(a) * radius, center.y + 0.2, center.z + Math.sin(a) * radius, 1, 0, 0, 0, 0);
+        }
+    }
+
+    private static Vec3 rotateY(Vec3 v, double angle) {
+        double c = Math.cos(angle), s = Math.sin(angle);
+        return new Vec3(v.x * c - v.z * s, 0, v.x * s + v.z * c);
+    }
+
+    private void sound(ServerLevel level, net.minecraft.sounds.SoundEvent sound, float volume, float pitch) {
+        level.playSound(null, getX(), getY(), getZ(), sound, SoundSource.HOSTILE, volume, pitch);
     }
 
     private void freeze() {
@@ -266,14 +464,12 @@ public class BlackKnight extends WitherSkeleton {
         this.setDeltaMovement(0.0, v.y, 0.0);
     }
 
-    // ------------------------------------------------------------------ boss bar
+    // ================================================================== boss bar & cleanup
 
     private void refreshBossBarPlayers(ServerLevel level) {
         List<ServerPlayer> inRange = new ArrayList<>();
         for (ServerPlayer player : level.players()) {
-            if (player.isAlive() && !player.isSpectator() && player.distanceToSqr(this) <= 48 * 48) {
-                inRange.add(player);
-            }
+            if (player.isAlive() && !player.isSpectator() && player.distanceToSqr(this) <= 48 * 48) inRange.add(player);
         }
         for (ServerPlayer player : List.copyOf(bossBar.getPlayers())) {
             if (!inRange.contains(player)) bossBar.removePlayer(player);
@@ -283,7 +479,7 @@ public class BlackKnight extends WitherSkeleton {
 
     @Override
     public void die(DamageSource source) {
-        // His armor and weapon don't drop: his axe comes from the loot table instead.
+        // His weapon item doesn't drop: his axe comes from the loot table instead.
         for (EquipmentSlot slot : EquipmentSlot.values()) {
             this.setItemSlot(slot, ItemStack.EMPTY);
         }
